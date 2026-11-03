@@ -867,6 +867,22 @@
     margin:0 3px 0 0;
     padding:0;
   }
+  .pocket-margin-control {
+    display:none;
+    white-space:nowrap;
+    font-size:11px;
+  }
+
+  .pocket-margin-control.visible {
+    display:inline-flex;
+    align-items:center;
+    gap:4px;
+  }
+
+  #pocketMarginInput {
+    width:58px;
+    box-sizing:border-box;
+  }
 
 
   #printYearSheet {
@@ -1168,14 +1184,14 @@
       letter-spacing:-0.08pt;
     }
 
-    /* Pocket Calendar weekend cells intentionally use their own sizing. */
-    .print-month.print-compact-weekends .print-weekend-cell .print-item {
-      font-size:6.2pt;
-      line-height:1.03;
-    }
-
+    /*
+      Pocket Calendar weekend cells intentionally use a smaller font than
+      weekdays, but keep it consistent regardless of cell content density.
+    */
+    .print-month.print-compact-weekends .print-weekend-cell .print-item,
     .print-month.print-compact-weekends .print-weekend-cell .print-item-tight {
       font-size:5.5pt;
+      line-height:1.03;
     }
 
     .print-month.print-compact-weekends .print-weekend-cell .print-item-daily {
@@ -1192,25 +1208,25 @@
     }
 
     /*
-      Compact folding mode keeps the old print proportions:
-      0.54in blank header + 0.54in blank footer.
-      Weekday labels are still embedded in the first row of date cells.
+      Pocket Calendar mode uses equal configurable blank top/bottom spacers.
+      Default = 0.60in each. Weekday labels remain embedded in the first
+      row of date cells.
     */
     .print-month-page.print-page-compact .print-month {
-      height:calc(100% - 0.54in);
+      height:calc(100% - var(--pocket-margin,0.60in));
       border-bottom:0;
     }
 
     .print-month-page.print-page-compact .print-compact-blank-header {
       display:block;
-      height:0.54in;
+      height:var(--pocket-margin,0.60in);
       box-sizing:border-box;
       border-bottom:0.6pt solid #666;
       background:#fff !important;
     }
 
     .print-month-page.print-page-compact .print-month table {
-      height:calc(100% - 0.54in);
+      height:calc(100% - var(--pocket-margin,0.60in));
       border-collapse:collapse !important;
       table-layout:fixed !important;
     }
@@ -1222,7 +1238,7 @@
 
     .print-month-page.print-page-compact .print-year-footer {
       display:block !important;
-      height:0.54in;
+      height:var(--pocket-margin,0.60in);
       padding:0;
       border:0.7pt solid #555;
       border-top:0.6pt solid #777;
@@ -1492,6 +1508,11 @@
 
       <label class="print-layout-option" for="printCompactWeekends">
         <input id="printCompactWeekends" type="checkbox"> Pocket Calendar Print
+      </label>
+      <label id="pocketMarginControl" class="pocket-margin-control" for="pocketMarginInput">
+        Pocket margin:
+        <input id="pocketMarginInput" type="number" min="0" max="2.5" step="0.01" value="0.60">
+        in
       </label>
     </div>
 
@@ -1816,6 +1837,8 @@
   printYearBtn=document.getElementById("printYearBtn"),
   printYearSheet=document.getElementById("printYearSheet"),
   printCompactWeekends=document.getElementById("printCompactWeekends"),
+  pocketMarginControl=document.getElementById("pocketMarginControl"),
+  pocketMarginInput=document.getElementById("pocketMarginInput"),
   categoryHighlightRows=document.getElementById("categoryHighlightRows"),
   addCategoryHighlightBtn=document.getElementById("addCategoryHighlightBtn");
 
@@ -1843,6 +1866,7 @@
   }
 
   const PRINT_COMPACT_WEEKENDS_KEY="annual-events-print-compact-weekends";
+  const POCKET_MARGIN_KEY="annual-events-pocket-margin-inches";
 
   try{
     printCompactWeekends.checked=
@@ -1850,6 +1874,37 @@
   }catch(e){
     printCompactWeekends.checked=false;
   }
+
+  function normalizedPocketMargin(value){
+    const n=Number(value);
+    if(!Number.isFinite(n)) return 0.60;
+    return Math.max(0,Math.min(2.5,n));
+  }
+
+  function updatePocketMarginControl(){
+    pocketMarginControl.classList.toggle("visible",printCompactWeekends.checked);
+  }
+
+  try{
+    const savedMargin=localStorage.getItem(POCKET_MARGIN_KEY);
+
+    if(savedMargin!==null){
+      let margin=normalizedPocketMargin(savedMargin);
+
+      /*
+        0.54 was the previous built-in default. Migrate that exact old
+        default to 0.60, while preserving any other value the user chose.
+      */
+      if(Math.abs(margin-0.54)<0.000001){
+        margin=0.60;
+        localStorage.setItem(POCKET_MARGIN_KEY,String(margin));
+      }
+
+      pocketMarginInput.value=margin.toFixed(2);
+    }
+  }catch(e){}
+
+  updatePocketMarginControl();
 
   const astroCheckboxes = [
     document.getElementById("astroSunTimes"),
@@ -2392,8 +2447,13 @@
     };
   }
 
-  function renderAll(){
+  function renderAll(selectFirstDisplayedEvent=false){
     sortEventsChronologically();
+
+    if(selectFirstDisplayedEvent){
+      selectedIndex=events.length ? 0 : -1;
+    }
+
     renderEventList();
     renderEditor();
     renderCalendar();
@@ -4601,6 +4661,11 @@
       const page=document.createElement("section");
       page.className="print-month-page"+(compactWeekends?" print-page-compact":"");
 
+      if(compactWeekends){
+        const pocketMargin=normalizedPocketMargin(pocketMarginInput.value);
+        page.style.setProperty("--pocket-margin",pocketMargin+"in");
+      }
+
       const footer=document.createElement("div");
       footer.className="print-year-footer";
 
@@ -5189,12 +5254,17 @@
     currentFileName=file.name;
     dirty=false;
     events=loaded;
-    selectedIndex=events.length?0:-1;
+    selectedIndex=-1;
 
     await rememberFileHandle(h);
 
     updateFileLabel();
-    renderAll();
+    /*
+      Sort the newly opened file first, then select the actual first row in
+      the displayed list rather than preserving the first event from the
+      raw JSON order.
+    */
+    renderAll(true);
     setStatus("Opened "+currentFileName,"ok");
   }
 
@@ -5350,6 +5420,25 @@
         PRINT_COMPACT_WEEKENDS_KEY,
         String(printCompactWeekends.checked)
       );
+    }catch(e){}
+
+    updatePocketMarginControl();
+  });
+
+  pocketMarginInput.addEventListener("change",()=>{
+    const value=normalizedPocketMargin(pocketMarginInput.value);
+    pocketMarginInput.value=value.toFixed(2);
+
+    try{
+      localStorage.setItem(POCKET_MARGIN_KEY,String(value));
+    }catch(e){}
+  });
+
+  pocketMarginInput.addEventListener("input",()=>{
+    const value=normalizedPocketMargin(pocketMarginInput.value);
+
+    try{
+      localStorage.setItem(POCKET_MARGIN_KEY,String(value));
     }catch(e){}
   });
 
